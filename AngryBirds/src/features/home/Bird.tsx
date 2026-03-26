@@ -8,7 +8,7 @@ type BirdProps = {
   color?: string;
 };
 
-const Bird: React.FC<BirdProps> = ({ body, size, color }) => {
+const Bird: React.FC<BirdProps> = ({ body, size }) => {
   const x = body.position.x - size[0] / 2;
   const y = body.position.y - size[1] / 2;
 
@@ -22,13 +22,29 @@ const Bird: React.FC<BirdProps> = ({ body, size, color }) => {
         top: y,
         width: size[0],
         height: size[1],
-        borderRadius: size[0] / 2,
-        backgroundColor: color ?? '#f1c40f',
-        borderWidth: 2,
-        borderColor: '#e67e22',
+        borderRadius: 12, // Slightly squared-circle for a modern mascot feel
+        backgroundColor: '#f1c40f',
+        // Layered shadows for depth
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 4,
         transform: [{ rotate: `${angle}rad` }],
+        justifyContent: 'center',
+        alignItems: 'center'
       }}
-    />
+    >
+      {/* Visual "Eye" to show direction */}
+      <View style={{
+        width: 8, 
+        height: 8, 
+        backgroundColor: '#000', 
+        borderRadius: 4, 
+        position: 'absolute', 
+        right: 8, 
+        top: 10 
+      }} />
+    </View>
   );
 };
 

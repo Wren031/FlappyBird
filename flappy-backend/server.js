@@ -65,7 +65,7 @@ const start = async () => {
   try {
     // Port 3000, Host 0.0.0.0 (necessary for mobile devices to connect)
     await fastify.listen({ port: 3000, host: '0.0.0.0' });
-    console.log(`Server listening on http://localhost:3000`);
+    console.log(`Server is LIVE at http://192.168.8.34:3000`);
   } catch (err) {
     fastify.log.error(err);
     process.exit(1);

@@ -5,6 +5,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Dimensions,
   LogBox,
+  ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -12,284 +14,147 @@ import {
 } from 'react-native';
 import { GameEngine } from 'react-native-game-engine';
 
-import { Difficulty, GameEntities, GameEvent, GameStatus, PhysicsSettings } from '../../types/types';
+import { GameEntities, GameEvent, PhysicsSettings } from '../../types/types';
 import Background from '../Background';
 import Bird from '../Bird';
 import Pipe from '../Pipe';
 import { BackgroundSystem, Physics } from '../systems';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+LogBox.ignoreLogs(['pointerEvents is deprecated']);
 
-LogBox.ignoreLogs([
-  'pointerEvents is deprecated',
-  '[expo-av]: Expo AV has been deprecated',
-]);
+type GameStatus = 'menu' | 'level_select' | 'playing' | 'gameover';
 
-type Particle = {
-  id: number;
-  x: number;
-  y: number;
-  size: number;
-  color: string;
-};
+const MAX_LEVELS = 10;
+const XP_PER_LEVEL = 10;
+const API_URL = 'http://192.168.8.34:3000'; 
 
 const HomeScreen: React.FC = () => {
   const [running, setRunning] = useState(false);
   const [gameStatus, setGameStatus] = useState<GameStatus>('menu');
-  const [score, setScore] = useState(0);
-  const [difficulty, setDifficulty] = useState<Difficulty>('easy');
-  const [history, setHistory] = useState({
-    easy: 0,
-    medium: 0,
-    hard: 0,
-  });
-  const [particles, setParticles] = useState<Particle[]>([]);
-  const [soundsLoaded, setSoundsLoaded] = useState(false);
+  const [xp, setXp] = useState(0);
+  const [level, setLevel] = useState(1);
+  const [selectedLevel, setSelectedLevel] = useState(1);
+  const [highestLevel, setHighestLevel] = useState(1);
+  const [globalHighScores, setGlobalHighScores] = useState<any>(null);
+  const [showLevelUp, setShowLevelUp] = useState(false); // New Level Up UI state
 
   const gameEngineRef = useRef<any>(null);
   const wingSound = useRef<Audio.Sound | null>(null);
   const hitSound = useRef<Audio.Sound | null>(null);
-  const particleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const loadSounds = async () => {
-      try {
-        const wing = new Audio.Sound();
-        const hit = new Audio.Sound();
-
-        await wing.loadAsync(require('../../../../assets/sounds/audio_wing.wav'));
-        await hit.loadAsync(require('../../../../assets/sounds/audio_hit.wav'));
-
-        wingSound.current = wing;
-        hitSound.current = hit;
-        setSoundsLoaded(true);
-      } catch (error) {
-        console.log('Sound load failed:', error);
-      }
-    };
-
+    loadProgress();
     loadSounds();
-
+    fetchGlobalScores();
     return () => {
       wingSound.current?.unloadAsync();
       hitSound.current?.unloadAsync();
-      if (particleTimerRef.current) clearTimeout(particleTimerRef.current);
     };
   }, []);
 
-  useEffect(() => {
-    loadHistory();
-  }, []);
+  const loadProgress = async () => {
+    const saved = await AsyncStorage.getItem('@highest_level');
+    const lvl = saved ? parseInt(saved, 10) : 1;
+    setHighestLevel(lvl);
+    setSelectedLevel(lvl);
+  };
 
-  const loadHistory = async () => {
+  const fetchGlobalScores = async () => {
     try {
-      const easy = await AsyncStorage.getItem('@highscore_easy');
-      const medium = await AsyncStorage.getItem('@highscore_medium');
-      const hard = await AsyncStorage.getItem('@highscore_hard');
+      const response = await fetch(`${API_URL}/scores`);
+      const data = await response.json();
+      setGlobalHighScores(data);
+    } catch (e) { console.log("Backend offline"); }
+  };
 
-      setHistory({
-        easy: easy ? parseInt(easy, 10) : 0,
-        medium: medium ? parseInt(medium, 10) : 0,
-        hard: hard ? parseInt(hard, 10) : 0,
+  const syncHighScore = async (currentScore: number) => {
+    try {
+      await fetch(`${API_URL}/scores`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ difficulty: `mission_${level}`, score: currentScore }),
       });
-    } catch (error) {
-      console.log('History load failed:', error);
-    }
+      fetchGlobalScores();
+    } catch (e) { console.log("Sync failed"); }
   };
 
-  const getSettings = (): PhysicsSettings => {
-    switch (difficulty) {
-      case 'easy':
-        return { pipeSpeed: 2.5, jumpForce: -9, gapSize: 210 };
-      case 'medium':
-        return { pipeSpeed: 3.5, jumpForce: -10, gapSize: 185 };
-      case 'hard':
-        return { pipeSpeed: 4.8, jumpForce: -11, gapSize: 155 };
-      default:
-        return { pipeSpeed: 3.5, jumpForce: -10, gapSize: 185 };
-    }
+  const loadSounds = async () => {
+    try {
+      const { sound: wing } = await Audio.Sound.createAsync(require('../../../../assets/sounds/audio_wing.wav'));
+      const { sound: hit } = await Audio.Sound.createAsync(require('../../../../assets/sounds/audio_hit.wav'));
+      wingSound.current = wing;
+      hitSound.current = hit;
+    } catch (e) { console.log("Sound Error"); }
   };
 
-  const createParticles = () => {
-    const newParticles: Particle[] = Array.from({ length: 18 }).map((_, index) => ({
-      id: index + Date.now(),
-      x: SCREEN_WIDTH / 4 + (Math.random() * 80 - 40),
-      y: SCREEN_HEIGHT / 2 + (Math.random() * 80 - 40),
-      size: Math.random() * 8 + 4,
-      color: ['#f1c40f', '#e67e22', '#ffffff', '#ff7675'][index % 4],
-    }));
-
-    setParticles(newParticles);
-
-    if (particleTimerRef.current) clearTimeout(particleTimerRef.current);
-    particleTimerRef.current = setTimeout(() => {
-      setParticles([]);
-    }, 700);
-  };
-
-  const getMedal = () => {
-    if (score >= 20) return '🥇 GOLD';
-    if (score >= 10) return '🥈 SILVER';
-    if (score >= 5) return '🥉 BRONZE';
-    return '🙂 KEEP TRYING';
-  };
+  const getSettings = (): PhysicsSettings => ({
+    pipeSpeed: 2.2 + (level * 0.4),
+    gapSize: Math.max(110, 260 - (level * 15)),
+    jumpForce: -8.5 - (level * 0.2),
+  });
 
   const setupWorld = (): GameEntities => {
     const engine = Matter.Engine.create({ enableSleeping: false });
     const world = engine.world;
     world.gravity.y = 1.2;
-
     const settings = getSettings();
-    const pipeHeight = 300;
-    const initialGapCenter = SCREEN_HEIGHT / 2;
 
-    const birdBody = Matter.Bodies.rectangle(
-      SCREEN_WIDTH / 4,
-      SCREEN_HEIGHT / 2,
-      40,
-      40,
-      { label: 'Bird' }
-    );
+    const bird = Matter.Bodies.rectangle(SCREEN_WIDTH / 4, SCREEN_HEIGHT / 2, 40, 40, { label: 'Bird' });
+    const pipeTop = Matter.Bodies.rectangle(SCREEN_WIDTH + 100, 0, 60, 300, { isStatic: true, label: 'PipeTop' });
+    const pipeBottom = Matter.Bodies.rectangle(SCREEN_WIDTH + 100, SCREEN_HEIGHT, 60, 300, { isStatic: true, label: 'PipeBottom' });
 
-    const pipeTop = Matter.Bodies.rectangle(
-      SCREEN_WIDTH + 100,
-      initialGapCenter - settings.gapSize / 2 - pipeHeight / 2,
-      60,
-      pipeHeight,
-      { isStatic: true, label: 'PipeTop' }
-    );
-
-    const pipeBottom = Matter.Bodies.rectangle(
-      SCREEN_WIDTH + 100,
-      initialGapCenter + settings.gapSize / 2 + pipeHeight / 2,
-      60,
-      pipeHeight,
-      { isStatic: true, label: 'PipeBottom' }
-    ) as Matter.Body & { passed?: boolean };
-
-    Matter.World.add(world, [birdBody, pipeTop, pipeBottom]);
-
-    Matter.Events.on(engine, 'collisionStart', (event) => {
-      event.pairs.forEach((pair) => {
-        if (pair.bodyA.label === 'Bird' || pair.bodyB.label === 'Bird') {
-          gameEngineRef.current?.dispatch?.({ type: 'game_over' });
-        }
-      });
-    });
+    Matter.World.add(world, [bird, pipeTop, pipeBottom]);
+    Matter.Events.on(engine, 'collisionStart', () => gameEngineRef.current?.dispatch({ type: 'game_over' }));
 
     return {
-      physics: {
-        engine,
-        world,
-        settings,
-      },
-
-      Bird: {
-        body: birdBody,
-        size: [40, 40],
-        color: '#f1c40f',
-        renderer: Bird,
-      },
-
-      PipeTop: {
-        body: pipeTop,
-        size: [60, pipeHeight],
-        color: '#2ecc71',
-        renderer: Pipe,
-      },
-
-      PipeBottom: {
-        body: pipeBottom,
-        size: [60, pipeHeight],
-        color: '#2ecc71',
-        renderer: Pipe,
-      },
-
-      BackLayer: {
-        column1: 0,
-        column2: SCREEN_WIDTH,
-        speed: 0.5,
-        zIndex: -2,
-        source: {
-          uri: 'https://raw.githubusercontent.com/fethica/Flappy-Bird-Assets/master/sprites/background-day.png',
-        },
-        layout: { top: 0, height: SCREEN_HEIGHT },
-        renderer: Background,
-      },
-
-      MidLayer: {
-        column1: 0,
-        column2: SCREEN_WIDTH,
-        speed: 1.5,
-        zIndex: -1,
-        source: {
-          uri: 'https://raw.githubusercontent.com/fethica/Flappy-Bird-Assets/master/sprites/base.png',
-        },
-        layout: { top: SCREEN_HEIGHT - 100, height: 100 },
-        renderer: Background,
-      },
+      physics: { engine, world, settings },
+      Bird: { body: bird, size: [40, 40], renderer: Bird },
+      PipeTop: { body: pipeTop, size: [60, 300], renderer: Pipe },
+      PipeBottom: { body: pipeBottom, size: [60, 300], renderer: Pipe },
+      Background: { renderer: Background },
+      BackLayer: { renderer: Background },
+      MidLayer: { renderer: Background },
     };
   };
 
-  const playWing = async () => {
-    try {
-      if (!soundsLoaded || !wingSound.current) return;
-      await wingSound.current.replayAsync();
-    } catch {}
-  };
-
-  const playHit = async () => {
-    try {
-      if (!soundsLoaded || !hitSound.current) return;
-      await hitSound.current.replayAsync();
-    } catch {}
-  };
-
-  const saveHighScore = async () => {
-    try {
-      const key = `@highscore_${difficulty}`;
-      const saved = await AsyncStorage.getItem(key);
-      const currentHigh = saved ? parseInt(saved, 10) : 0;
-
-      if (score > currentHigh) {
-        await AsyncStorage.setItem(key, score.toString());
-      }
-
-      await loadHistory();
-    } catch (error) {
-      console.log('Save high score failed:', error);
-    }
-  };
-
-  const onGameOver = async () => {
-    if (gameStatus === 'gameover') return;
-
-    setRunning(false);
-    setGameStatus('gameover');
-    createParticles();
-    await playHit();
-    await saveHighScore();
-  };
-
   const handleEvent = (e: GameEvent) => {
-    if (e.type === 'jump') {
-      playWing();
-      return;
-    }
-
+    if (e.type === 'jump') wingSound.current?.replayAsync();
     if (e.type === 'score') {
-      setScore((prev) => prev + 1);
-      return;
-    }
+      setXp((prev) => {
+        const next = prev + 1;
+        if (next >= XP_PER_LEVEL && level < MAX_LEVELS) {
+          // Trigger Celebration
+          setRunning(false);
+          setShowLevelUp(true);
+          const nextLvl = level + 1;
+          
+          AsyncStorage.setItem('@highest_level', nextLvl.toString());
+          setHighestLevel(Math.max(highestLevel, nextLvl));
 
+          setTimeout(() => {
+            setShowLevelUp(false);
+            setLevel(nextLvl);
+            setXp(0);
+            setRunning(true);
+            gameEngineRef.current?.swap(setupWorld());
+          }, 2000);
+          return 0;
+        }
+        return next;
+      });
+    }
     if (e.type === 'game_over') {
-      onGameOver();
+      hitSound.current?.replayAsync();
+      setRunning(false);
+      setGameStatus('gameover');
+      syncHighScore(xp);
     }
   };
 
-  const startGame = () => {
-    setScore(0);
-    setParticles([]);
+  const startGame = (lvl: number) => {
+    setXp(0);
+    setLevel(lvl);
     setGameStatus('playing');
     setRunning(true);
     gameEngineRef.current?.swap(setupWorld());
@@ -297,10 +162,9 @@ const HomeScreen: React.FC = () => {
 
   return (
     <View style={styles.container}>
+      <StatusBar barStyle="light-content" />
       <GameEngine
-        ref={(ref) => {
-          gameEngineRef.current = ref;
-        }}
+        ref={(ref) => { gameEngineRef.current = ref; }}
         systems={[Physics, BackgroundSystem]}
         entities={setupWorld()}
         running={running}
@@ -310,94 +174,75 @@ const HomeScreen: React.FC = () => {
 
       {gameStatus === 'playing' && (
         <>
-          <Text style={styles.scoreText}>{score}</Text>
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{difficulty.toUpperCase()}</Text>
+          <View style={styles.hud}>
+            <Text style={styles.hudText}>MISSION {level < 10 ? `0${level}` : level}</Text>
+            <View style={styles.xpTrack}>
+              <View style={[styles.xpFill, { width: `${(xp / XP_PER_LEVEL) * 100}%` }]} />
+            </View>
           </View>
+          <TouchableOpacity style={styles.exitBtn} onPress={() => { setRunning(false); setGameStatus('menu'); }}>
+            <Text style={styles.exitBtnText}>✕</Text>
+          </TouchableOpacity>
         </>
       )}
 
-      {particles.map((p) => (
-        <View
-          key={p.id}
-          style={[
-            styles.particle,
-            {
-              left: p.x,
-              top: p.y,
-              width: p.size,
-              height: p.size,
-              backgroundColor: p.color,
-            },
-          ]}
-        />
-      ))}
+      {showLevelUp && (
+        <View style={styles.congratsOverlay}>
+            <Text style={styles.congratsEmoji}>🚀</Text>
+            <Text style={styles.congratsTitle}>MISSION COMPLETE!</Text>
+            <Text style={styles.congratsSub}>PREPARING MISSION {level + 1}</Text>
+        </View>
+      )}
 
       {gameStatus === 'menu' && (
         <View style={styles.overlay}>
-          <Text style={styles.titleText}>FLAPPY</Text>
-          <Text style={styles.subtitleText}>Choose difficulty</Text>
-
-          <TouchableOpacity
-            style={[styles.button, difficulty === 'easy' && styles.difficultySelected]}
-            onPress={() => setDifficulty('easy')}
-          >
-            <Text style={styles.buttonText}>EASY</Text>
+          <Text style={styles.title}>NEON SKY</Text>
+          <TouchableOpacity style={styles.btnMain} onPress={() => startGame(highestLevel)}>
+            <Text style={styles.btnMainText}>CONTINUE LVL {highestLevel}</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.button, difficulty === 'medium' && styles.difficultySelected]}
-            onPress={() => setDifficulty('medium')}
-          >
-            <Text style={styles.buttonText}>MEDIUM</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.button, difficulty === 'hard' && styles.difficultySelected]}
-            onPress={() => setDifficulty('hard')}
-          >
-            <Text style={styles.buttonText}>HARD</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.mainButton} onPress={startGame}>
-            <Text style={styles.mainButtonText}>PLAY</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.secondaryButton} onPress={() => setGameStatus('history')}>
-            <Text style={styles.secondaryButtonText}>HISTORY</Text>
+          <TouchableOpacity style={styles.btnSec} onPress={() => setGameStatus('level_select')}>
+            <Text style={styles.btnSecText}>MISSIONS</Text>
           </TouchableOpacity>
         </View>
       )}
 
-      {gameStatus === 'history' && (
+      {gameStatus === 'level_select' && (
         <View style={styles.overlay}>
-          <Text style={styles.titleText}>HISTORY</Text>
-
-          <View style={styles.historyCard}>
-            <Text style={styles.historyText}>Easy: {history.easy}</Text>
-            <Text style={styles.historyText}>Medium: {history.medium}</Text>
-            <Text style={styles.historyText}>Hard: {history.hard}</Text>
-          </View>
-
-          <TouchableOpacity style={styles.mainButton} onPress={() => setGameStatus('menu')}>
-            <Text style={styles.mainButtonText}>BACK</Text>
+          <Text style={styles.title}>MISSIONS</Text>
+          <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
+            {Array.from({ length: MAX_LEVELS }, (_, i) => i + 1).map((lvl) => {
+              const locked = lvl > highestLevel;
+              return (
+                <TouchableOpacity 
+                  key={lvl} disabled={locked}
+                  style={[styles.btnLvl, lvl === selectedLevel && styles.btnActive, locked && { opacity: 0.3 }]}
+                  onPress={() => setSelectedLevel(lvl)}
+                >
+                  <Text style={styles.btnLvlText}>MISSION {lvl}</Text>
+                  <Text style={styles.btnStatus}>{locked ? 'LOCKED' : 'READY'}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          <TouchableOpacity style={styles.btnMain} onPress={() => startGame(selectedLevel)}>
+            <Text style={styles.btnMainText}>LAUNCH</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.btnSec} onPress={() => setGameStatus('menu')}>
+            <Text style={styles.btnSecText}>BACK</Text>
           </TouchableOpacity>
         </View>
       )}
 
       {gameStatus === 'gameover' && (
         <View style={styles.overlay}>
-          <Text style={styles.titleText}>GAME OVER</Text>
-          <Text style={styles.medalText}>{getMedal()}</Text>
-          <Text style={styles.gameOverInfo}>Score: {score}</Text>
-          <Text style={styles.gameOverInfo}>Mode: {difficulty.toUpperCase()}</Text>
-
-          <TouchableOpacity style={styles.mainButton} onPress={startGame}>
-            <Text style={styles.mainButtonText}>RETRY</Text>
+          <Text style={styles.title}>FAILED</Text>
+          <Text style={styles.scoreText}>{xp}</Text>
+          <Text style={styles.globalText}>GLOBAL BEST: {globalHighScores?.[`mission_${level}`] || '--'}</Text>
+          <TouchableOpacity style={styles.btnMain} onPress={() => startGame(level)}>
+            <Text style={styles.btnMainText}>RETRY</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity style={styles.secondaryButton} onPress={() => setGameStatus('menu')}>
-            <Text style={styles.secondaryButtonText}>MENU</Text>
+          <TouchableOpacity style={styles.btnSec} onPress={() => setGameStatus('menu')}>
+            <Text style={styles.btnSecText}>QUIT</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -405,149 +250,32 @@ const HomeScreen: React.FC = () => {
   );
 };
 
-export default HomeScreen;
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#70c5ce',
-  },
-  gameContainer: {
-    flex: 1,
-  },
-  scoreText: {
-    position: 'absolute',
-    top: 60,
-    alignSelf: 'center',
-    fontSize: 68,
-    color: '#fff',
-    zIndex: 20,
-    fontWeight: '900',
-    textShadowColor: 'rgba(0,0,0,0.35)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 6,
-  },
-  badge: {
-    position: 'absolute',
-    top: 24,
-    right: 20,
-    backgroundColor: 'rgba(0,0,0,0.25)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    zIndex: 20,
-  },
-  badgeText: {
-    color: '#fff',
-    fontWeight: '800',
-    fontSize: 12,
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.28)',
-    zIndex: 30,
-    paddingHorizontal: 24,
-  },
-  titleText: {
-    fontSize: 42,
-    color: '#fff',
-    fontWeight: '900',
-    marginBottom: 12,
-    textShadowColor: 'rgba(0,0,0,0.35)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 6,
-  },
-  subtitleText: {
-    fontSize: 18,
-    color: '#fff',
-    marginBottom: 18,
-    fontWeight: '600',
-  },
-  button: {
-    width: 220,
-    backgroundColor: '#f39c12',
-    paddingVertical: 15,
-    paddingHorizontal: 30,
-    borderRadius: 14,
-    marginVertical: 7,
-    borderBottomWidth: 5,
-    borderBottomColor: '#d35400',
-  },
-  difficultySelected: {
-    backgroundColor: '#2ecc71',
-    borderBottomColor: '#1e8449',
-  },
-  buttonText: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '900',
-    textAlign: 'center',
-  },
-  mainButton: {
-    width: 220,
-    backgroundColor: '#e67e22',
-    paddingVertical: 16,
-    paddingHorizontal: 30,
-    borderRadius: 14,
-    marginTop: 18,
-    borderBottomWidth: 5,
-    borderBottomColor: '#ca6f1e',
-  },
-  mainButtonText: {
-    color: '#fff',
-    fontSize: 22,
-    fontWeight: '900',
-    textAlign: 'center',
-  },
-  secondaryButton: {
-    width: 220,
-    backgroundColor: '#3498db',
-    paddingVertical: 14,
-    paddingHorizontal: 30,
-    borderRadius: 14,
-    marginTop: 12,
-    borderBottomWidth: 5,
-    borderBottomColor: '#21618c',
-  },
-  secondaryButtonText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  medalText: {
-    fontSize: 30,
-    color: '#fff',
-    fontWeight: '900',
-    marginVertical: 10,
-  },
-  gameOverInfo: {
-    fontSize: 20,
-    color: '#fff',
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  historyCard: {
-    width: 240,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    borderRadius: 16,
-    paddingVertical: 18,
-    paddingHorizontal: 20,
-    marginVertical: 14,
-  },
-  historyText: {
-    fontSize: 22,
-    color: '#fff',
-    fontWeight: '800',
-    marginVertical: 6,
-    textAlign: 'center',
-  },
-  particle: {
-    position: 'absolute',
-    borderRadius: 999,
-    opacity: 0.9,
-    zIndex: 50,
-  },
+  container: { flex: 1, backgroundColor: '#05050a' },
+  gameContainer: { flex: 1 },
+  hud: { position: 'absolute', top: 55, width: '100%', alignItems: 'center' },
+  hudText: { color: '#fff', fontWeight: 'bold', letterSpacing: 2, fontSize: 12 },
+  xpTrack: { width: '40%', height: 4, backgroundColor: 'rgba(255,255,255,0.1)', marginTop: 8 },
+  xpFill: { height: '100%', backgroundColor: '#4ecca3' },
+  exitBtn: { position: 'absolute', top: 50, right: 20, width: 36, height: 36, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  exitBtnText: { color: '#fff', fontSize: 16 },
+  overlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(5,5,12,0.92)', justifyContent: 'center', padding: 40 },
+  congratsOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(78, 204, 163, 0.9)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
+  congratsEmoji: { fontSize: 60, marginBottom: 10 },
+  congratsTitle: { color: '#fff', fontSize: 28, fontWeight: '900', textAlign: 'center' },
+  congratsSub: { color: '#000', fontWeight: 'bold', marginTop: 10 },
+  title: { fontSize: 44, color: '#fff', fontWeight: '900', textAlign: 'center', marginBottom: 30 },
+  list: { maxHeight: 320, marginBottom: 20 },
+  btnLvl: { padding: 18, backgroundColor: 'rgba(255,255,255,0.04)', marginBottom: 8, borderRadius: 12, flexDirection: 'row', justifyContent: 'space-between' },
+  btnActive: { borderColor: '#4ecca3', borderWidth: 1 },
+  btnLvlText: { color: '#fff', fontWeight: 'bold' },
+  btnStatus: { color: '#4ecca3', fontSize: 10, fontWeight: 'bold' },
+  btnMain: { backgroundColor: '#4ecca3', padding: 20, borderRadius: 16, alignItems: 'center' },
+  btnMainText: { fontWeight: '900', color: '#05050a', fontSize: 16 },
+  btnSec: { marginTop: 15, padding: 15, alignItems: 'center' },
+  btnSecText: { color: '#fff', opacity: 0.5 },
+  scoreText: { color: '#4ecca3', fontSize: 72, fontWeight: '900', textAlign: 'center' },
+  globalText: { color: 'rgba(255,255,255,0.4)', textAlign: 'center', marginBottom: 30, fontSize: 12 },
 });
+
+export default HomeScreen;
